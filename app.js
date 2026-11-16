@@ -566,6 +566,17 @@ document.querySelectorAll('.restore-btn').forEach((btn) => {
   btn.addEventListener('click', () => $('restore-file').click());
 });
 
+// 中身が base64 として読めるか・iv が12バイトか(こわれたファイルを「パスワード違い」と出さないため)
+function looksIntact(d) {
+  try {
+    return fromBase64(d.iv).length === 12
+      && fromBase64(d.salt).length >= 16
+      && fromBase64(d.data).length > 16;
+  } catch (e) {
+    return false;
+  }
+}
+
 $('restore-file').addEventListener('change', async (ev) => {
   const file = ev.target.files[0];
   ev.target.value = '';
@@ -583,7 +594,7 @@ $('restore-file').addEventListener('change', async (ev) => {
     && typeof data.data === 'string' && Number.isInteger(data.iterations)
     && data.iterations >= 100000
     && data.iterations <= ITERATIONS * 10; // 大きすぎる数は、計算が終わらず固まるので断る
-  if (!ok) { alert('パスワード金庫のバックアップファイルではありません'); return; }
+  if (!ok || !looksIntact(data)) { alert('パスワード金庫のバックアップファイルではないか、こわれています'); return; }
 
   if (vault && !confirm('バックアップのマスターパスワードで開けたら、今のデータと入れ替えます。よろしいですか?')) return;
 
@@ -609,8 +620,16 @@ async function requestPersist() {
 // ===================================================
 (async function start() {
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js');
+    navigator.serviceWorker.register('sw.js').catch(() => {});
   }
-  vault = await dbGet('vault');
+  try {
+    vault = await dbGet('vault');
+  } catch (e) {
+    // 読み込めないときは、初回設定を出さない(出すと今の金庫を上書きしてしまう)
+    show('screen-lock');
+    $('lock-msg').textContent = 'データを読み込めませんでした。アプリを開き直してください';
+    $('unlock-btn').disabled = true;
+    return;
+  }
   show(vault ? 'screen-lock' : 'screen-setup');
 })();
