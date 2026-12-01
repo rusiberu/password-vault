@@ -19,6 +19,7 @@ let currentId = null; // 詳細で見ている項目のid
 let editingId = null; // 編集中の項目のid(新規追加ならnull)
 let pwShown = false;  // 詳細でパスワードを表示中か
 let pendingRestore = null; // 復元ファイルの中身。正しいパスワードで開けるまで今の金庫と入れ替えない
+let loadFailed = false;    // 起動時にデータを読めなかったか(読めないときは初回設定を出さない)
 
 const $ = (id) => document.getElementById(id);
 
@@ -56,15 +57,18 @@ function openDB() {
     req.onupgradeneeded = () => req.result.createObjectStore('store');
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error('blocked')); // ほかのタブがじゃまをして開けないとき
   });
 }
 
 async function dbGet(name) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
-    const req = db.transaction('store').objectStore('store').get(name);
+    const tx = db.transaction('store');
+    const req = tx.objectStore('store').get(name);
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
+    tx.onabort = () => reject(tx.error || new Error('abort')); // 途中で取りやめになったときも待ち続けない
   });
 }
 
@@ -75,6 +79,9 @@ async function dbPut(name, value) {
     tx.objectStore('store').put(value, name);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+    // 容量不足などで書き込みが取りやめになると、エラーではなく「中止」の合図だけが来る。
+    // これを受けないと保存が終わらず、画面が固まる
+    tx.onabort = () => reject(tx.error || new Error('abort'));
   });
 }
 
@@ -141,8 +148,9 @@ let toastTimer = null;
 // copy: true のときはコピー用(アイコン+30秒で縮むバー付き)
 function toast(text, copy = false) {
   $('toast-text').textContent = text;
-  $('toast-sub').textContent = copy ? '30秒後か金庫に戻ると消去' : '';
+  $('toast-sub').textContent = copy ? '30秒後に消去(ほかをコピーしても)' : '';
   $('toast-icon').hidden = !copy;
+  $('toast').classList.toggle('copy', copy); // コピーのときだけ見出しを1行に保つ(style.css)
   const bar = $('toast-bar');
   bar.hidden = !copy;
   bar.classList.remove('run');
@@ -225,7 +233,6 @@ $('setup-btn').addEventListener('click', async () => {
   $('setup-btn').disabled = false;
   msg.textContent = '';
   hideAllInputs();
-  await requestPersist();
   openList();
 });
 
@@ -240,13 +247,28 @@ async function unlock() {
   msg.textContent = '確認中…';
   $('unlock-btn').disabled = true;
   const target = pendingRestore || vault; // 復元中なら、復元ファイルの方で試す
+  let k;
   try {
-    const k = await deriveKey(pw, fromBase64(target.salt), target.iterations);
+    k = await deriveKey(pw, fromBase64(target.salt), target.iterations);
     entries = await decryptEntries(k, target); // 鍵が違うとここで失敗する
+  } catch (e) {
+    entries = [];
+    $('unlock-btn').disabled = false;
+    if (e.name !== 'OperationError') { // 鍵違い以外(データがこわれている など)
+      msg.textContent = '開けませんでした。データがこわれているかもしれません';
+    } else {
+      msg.textContent = pendingRestore
+        ? 'バックアップのマスターパスワードが違います(今の金庫はそのままです)'
+        : 'マスターパスワードが違います';
+    }
+    return;
+  }
+  // ここから先はパスワードは合っている。失敗しても「パスワード違い」とは出さない
+  let restored = false;
+  try {
     if (pendingRestore) {
-      // 開けたので、ここで初めて入れ替える。前の金庫は vault-prev に退避しておく
+      // 開けたので、ここで初めて入れ替える(前の金庫は、復元の確認で書き出しをすすめている)
       try {
-        if (vault) await dbPut('vault-prev', vault);
         await dbPut('vault', pendingRestore);
       } catch (err) {
         entries = [];
@@ -254,19 +276,30 @@ async function unlock() {
         return;
       }
       vault = pendingRestore;
+      loadFailed = false; // 読めなかった金庫は、復元で入れ替わった
       pendingRestore = null;
+      $('restore-cancel').hidden = true;
+      restored = true;
       toast('復元しました');
+    }
+    // 計算中にアプリを裏へ回していたら、開けずにロックのまま(戻ったらもう一度入れてもらう)
+    if (document.hidden) {
+      entries = [];
+      $('lock-pw').value = '';
+      msg.textContent = restored ? '復元しました。もう一度マスターパスワードを入れてください' : '';
+      return; // finally で「開ける」は押せるように戻る
     }
     key = k;
     $('lock-pw').value = '';
     msg.textContent = '';
     hideAllInputs();
-    await requestPersist();
     openList();
   } catch (e) {
-    msg.textContent = pendingRestore
-      ? 'バックアップのマスターパスワードが違います(今の金庫はそのままです)'
-      : 'マスターパスワードが違います';
+    key = null;
+    entries = []; // ロック画面に中身を残さない
+    $('list').replaceChildren();
+    show('screen-lock');
+    msg.textContent = '開けませんでした。もう一度お試しください';
   } finally {
     $('unlock-btn').disabled = false;
   }
@@ -343,6 +376,9 @@ function renderList() {
   }
 
   $('count').textContent = entries.length;
+  $('persist-text').textContent = persisted
+    ? '保存の保護:オン'
+    : '保存の保護:オフ(バックアップをおすすめ)';
   const empty = $('empty');
   empty.hidden = list.length > 0;
   empty.textContent = entries.length === 0
@@ -539,9 +575,34 @@ function clearIfExpired() {
   if (clipPending && Date.now() >= clipDeadline) setTimeout(clearClipboard, 300);
 }
 
+// 裏に回したらロック。ただし編集中だけは15秒待つ(メールを見に行って戻る、などで書いた分が消えないように)
+// スマホは裏にいる間タイマーが止まることがあるので、戻ってきた時にも時刻で確かめる
+const EDIT_GRACE_MS = 15 * 1000;
+let hiddenAt = 0;
+let graceTimer = null;
+
+// 15秒過ぎてロックしたときは、書きかけが消えたことを一言知らせる
+function lockAfterGrace() {
+  if (!key) return;
+  lock();
+  $('lock-msg').textContent = 'ロックしました。編集中の内容は破棄されました';
+}
+
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) lock();
-  else clearIfExpired();
+  if (document.hidden) {
+    if (key && !$('screen-edit').hidden) {
+      hideAllInputs(); // アプリ切替の小さな画面にパスワードが映らないよう●に戻す
+      hiddenAt = Date.now();
+      graceTimer = setTimeout(lockAfterGrace, EDIT_GRACE_MS);
+    } else {
+      lock();
+    }
+  } else {
+    clearTimeout(graceTimer);
+    if (hiddenAt && Date.now() - hiddenAt >= EDIT_GRACE_MS) lockAfterGrace();
+    hiddenAt = 0;
+    clearIfExpired();
+  }
 });
 window.addEventListener('focus', clearIfExpired);
 
@@ -596,22 +657,48 @@ $('restore-file').addEventListener('change', async (ev) => {
     && data.iterations <= ITERATIONS * 10; // 大きすぎる数は、計算が終わらず固まるので断る
   if (!ok || !looksIntact(data)) { alert('パスワード金庫のバックアップファイルではないか、こわれています'); return; }
 
-  if (vault && !confirm('バックアップのマスターパスワードで開けたら、今のデータと入れ替えます。よろしいですか?')) return;
+  if (vault && !confirm('バックアップのマスターパスワードで開けたら、今のデータと入れ替えます。いまの金庫は先に書き出しておくと安心です。よろしいですか?')) return;
+  // 起動で読めなかったときは vault が空なので、上の確認が出ない。別の確認で止める
+  if (loadFailed && !confirm('読み込めなかった金庫は上書きされ、元に戻せません。まずアプリを開き直してみてください。それでも復元しますか?')) return;
 
   // まだ保存しない。ロック画面でパスワードが合ったときに入れ替える(unlock の中)
   lock();
   pendingRestore = { version: 1, salt: data.salt, iterations: data.iterations, iv: data.iv, data: data.data };
+  $('unlock-btn').disabled = false; // 起動で読めず押せなくなっていても、復元ファイルなら開けられる
   show('screen-lock');
-  $('lock-msg').textContent = 'バックアップ時のマスターパスワードを入れてください(やめるときはアプリを開き直す)';
+  $('lock-msg').textContent = 'バックアップ時のマスターパスワードを入れてください';
+  $('restore-cancel').hidden = false;
+});
+
+// 復元をやめる:復元ファイルを捨てて、元の画面に戻る(今の金庫は何も変わっていない)
+$('restore-cancel').addEventListener('click', () => {
+  pendingRestore = null;
+  $('restore-cancel').hidden = true;
+  $('lock-pw').value = '';
+  if (loadFailed) {
+    // 起動で読めなかったときは、初回設定を出さない(出すと今の金庫を上書きしてしまう)
+    $('lock-msg').textContent = 'データを読み込めませんでした。アプリを開き直してください';
+    $('unlock-btn').disabled = true;
+    show('screen-lock');
+    return;
+  }
+  $('lock-msg').textContent = '';
+  show(vault ? 'screen-lock' : 'screen-setup');
 });
 
 // ===================================================
 // 永続ストレージ(容量不足のとき勝手に消されにくくする)
 // ===================================================
+// 起動時に1回だけ。結果は一覧の上に「保存の保護:オン/オフ」と出す
+let persisted = false;
 async function requestPersist() {
-  if (navigator.storage && navigator.storage.persist) {
-    const already = await navigator.storage.persisted();
-    if (!already) await navigator.storage.persist();
+  try {
+    if (navigator.storage && navigator.storage.persist) {
+      persisted = await navigator.storage.persisted();
+      if (!persisted) persisted = await navigator.storage.persist();
+    }
+  } catch (e) {
+    persisted = false;
   }
 }
 
@@ -622,10 +709,12 @@ async function requestPersist() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
+  requestPersist(); // 待たない(結果は一覧を開いたときに出す)
   try {
     vault = await dbGet('vault');
   } catch (e) {
     // 読み込めないときは、初回設定を出さない(出すと今の金庫を上書きしてしまう)
+    loadFailed = true;
     show('screen-lock');
     $('lock-msg').textContent = 'データを読み込めませんでした。アプリを開き直してください';
     $('unlock-btn').disabled = true;

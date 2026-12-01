@@ -58,6 +58,7 @@
     </div>
     <p id="lock-msg" class="msg"></p>
     <button id="unlock-btn" class="btn"><i data-icon="lock"></i>開ける</button>
+    <button id="restore-cancel" class="link" hidden>復元をやめる</button>
     <div class="grow"></div>
     <button class="link restore-btn">バックアップから復元</button>
   </section>
@@ -72,7 +73,7 @@
       <i data-icon="shield" class="summary-icon"></i>
       <div class="summary-text">
         <div class="num"><span id="count">0</span> 件</div>
-        <small>暗号化して端末内に保存中</small>
+        <small id="persist-text"></small>
       </div>
       <button id="export-btn" class="chip"><i data-icon="save"></i>バックアップ</button>
     </div>

@@ -1,6 +1,6 @@
 // Service Worker:アプリのファイルをスマホに保存し、電波がなくても開けるようにする係
 // ファイルを更新して公開するときは、CACHE の番号を1つ上げる(v1 → v2)
-const CACHE = 'vault-v7';
+const CACHE = 'vault-v9';
 const FILES = [
   './',
   './index.html',
@@ -12,7 +12,7 @@ const FILES = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
   self.skipWaiting();
 });
 

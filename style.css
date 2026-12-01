@@ -240,7 +240,8 @@ svg {
   box-shadow: 0 8px 22px rgba(0, 0, 0, .35);
 }
 .toast[hidden] { display: none; }
-.toast-sub { margin-left: auto; font-weight: 400; opacity: .8; white-space: nowrap; }
+.toast.copy #toast-text { white-space: nowrap; } /* 「パスワードをコピー」は割らない。狭い画面では右の小さい文字が折り返す */
+.toast-sub { margin-left: auto; font-weight: 400; opacity: .8; }
 .toast-bar {
   position: absolute; left: 14px; right: 14px; bottom: 5px;
   height: 3px; border-radius: 2px; overflow: hidden;
