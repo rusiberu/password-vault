@@ -61,6 +61,8 @@ function openDB() {
   });
 }
 
+// 使い終わったら接続を閉じる(close は書き込みの完了を待ってから閉じるので、保存は途中で止まらない)
+// 開きっぱなしだと、将来DBの形を変える日に古い接続がじゃまをする
 async function dbGet(name) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
@@ -69,7 +71,7 @@ async function dbGet(name) {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
     tx.onabort = () => reject(tx.error || new Error('abort')); // 途中で取りやめになったときも待ち続けない
-  });
+  }).finally(() => db.close());
 }
 
 async function dbPut(name, value) {
@@ -82,7 +84,7 @@ async function dbPut(name, value) {
     // 容量不足などで書き込みが取りやめになると、エラーではなく「中止」の合図だけが来る。
     // これを受けないと保存が終わらず、画面が固まる
     tx.onabort = () => reject(tx.error || new Error('abort'));
-  });
+  }).finally(() => db.close());
 }
 
 // ===================================================
@@ -239,14 +241,25 @@ $('setup-btn').addEventListener('click', async () => {
 // ===================================================
 // ② ロック解除・ロック
 // ===================================================
+// 鍵の計算中は「復元をやめる」「バックアップから復元」を押せなくする
+// (計算中に復元ファイルが変わると、ちがう鍵と中身が組み合わさって金庫が開けなくなるため)
+let unlocking = false;
+function setUnlocking(on) {
+  unlocking = on;
+  $('restore-cancel').disabled = on;
+  document.querySelectorAll('.restore-btn').forEach((b) => { b.disabled = on; });
+}
+
 async function unlock() {
   const pw = $('lock-pw').value;
   const msg = $('lock-msg');
-  if (!pw || $('unlock-btn').disabled) return; // Enter連打で二重に走らないように
+  if (!pw || unlocking || $('unlock-btn').disabled) return; // Enter連打で二重に走らないように
 
   msg.textContent = '確認中…';
   $('unlock-btn').disabled = true;
-  const target = pendingRestore || vault; // 復元中なら、復元ファイルの方で試す
+  setUnlocking(true);
+  const restoring = pendingRestore; // 計算を始めた時の復元ファイルを控える(途中で変わっても取り違えない)
+  const target = restoring || vault; // 復元中なら、復元ファイルの方で試す
   let k;
   try {
     k = await deriveKey(pw, fromBase64(target.salt), target.iterations);
@@ -254,10 +267,11 @@ async function unlock() {
   } catch (e) {
     entries = [];
     $('unlock-btn').disabled = false;
+    setUnlocking(false);
     if (e.name !== 'OperationError') { // 鍵違い以外(データがこわれている など)
       msg.textContent = '開けませんでした。データがこわれているかもしれません';
     } else {
-      msg.textContent = pendingRestore
+      msg.textContent = restoring
         ? 'バックアップのマスターパスワードが違います(今の金庫はそのままです)'
         : 'マスターパスワードが違います';
     }
@@ -266,16 +280,23 @@ async function unlock() {
   // ここから先はパスワードは合っている。失敗しても「パスワード違い」とは出さない
   let restored = false;
   try {
-    if (pendingRestore) {
+    // 計算中に復元をやめた・別のファイルにした → 何も保存せず、開かずに抜ける
+    if (restoring !== pendingRestore) {
+      entries = [];
+      $('lock-pw').value = '';
+      msg.textContent = pendingRestore ? 'バックアップ時のマスターパスワードを入れてください' : '復元をやめました';
+      return;
+    }
+    if (restoring) {
       // 開けたので、ここで初めて入れ替える(前の金庫は、復元の確認で書き出しをすすめている)
       try {
-        await dbPut('vault', pendingRestore);
+        await dbPut('vault', restoring);
       } catch (err) {
         entries = [];
         msg.textContent = '復元できませんでした(今の金庫はそのままです)';
         return;
       }
-      vault = pendingRestore;
+      vault = restoring;
       loadFailed = false; // 読めなかった金庫は、復元で入れ替わった
       pendingRestore = null;
       $('restore-cancel').hidden = true;
@@ -302,6 +323,7 @@ async function unlock() {
     msg.textContent = '開けませんでした。もう一度お試しください';
   } finally {
     $('unlock-btn').disabled = false;
+    setUnlocking(false);
   }
 }
 $('unlock-btn').addEventListener('click', unlock);
@@ -562,7 +584,15 @@ let idleTimer = null;
 function resetIdleTimer() {
   if (!key) return;
   clearTimeout(idleTimer);
-  idleTimer = setTimeout(lock, AUTO_LOCK_MS);
+  idleTimer = setTimeout(lockByIdle, AUTO_LOCK_MS);
+}
+
+// 3分放置のロック。編集中だったら、書きかけが消えたことを一言知らせる
+function lockByIdle() {
+  if (!key) return;
+  const editing = !$('screen-edit').hidden; // lock() が編集画面を隠す前に控える
+  lock();
+  if (editing) $('lock-msg').textContent = 'ロックしました。編集中の内容は破棄されました';
 }
 
 ['pointerdown', 'keydown', 'input', 'scroll'].forEach((type) => {
@@ -581,12 +611,8 @@ const EDIT_GRACE_MS = 15 * 1000;
 let hiddenAt = 0;
 let graceTimer = null;
 
-// 15秒過ぎてロックしたときは、書きかけが消えたことを一言知らせる
-function lockAfterGrace() {
-  if (!key) return;
-  lock();
-  $('lock-msg').textContent = 'ロックしました。編集中の内容は破棄されました';
-}
+// 15秒過ぎてロックしたときは、書きかけが消えたことを一言知らせる(lockByIdle と同じ)
+const lockAfterGrace = lockByIdle;
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
@@ -641,7 +667,7 @@ function looksIntact(d) {
 $('restore-file').addEventListener('change', async (ev) => {
   const file = ev.target.files[0];
   ev.target.value = '';
-  if (!file) return;
+  if (!file || unlocking) return; // 鍵の計算中は受け付けない
 
   let data;
   try {
