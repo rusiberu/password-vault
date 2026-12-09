@@ -58,6 +58,8 @@ svg {
   flex-direction: column;
 }
 .screen[hidden] { display: none; }
+/* 編集中に裏へ回したとき、アプリ切替の小さな画面に中身が映らないよう隠す(12/5) */
+.away .screen { visibility: hidden; }
 .grow { flex: 1; }
 
 /* ---- 文字 ---- */

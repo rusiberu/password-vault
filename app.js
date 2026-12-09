@@ -259,6 +259,13 @@ async function unlock() {
   $('unlock-btn').disabled = true;
   setUnlocking(true);
   const restoring = pendingRestore; // 計算を始めた時の復元ファイルを控える(途中で変わっても取り違えない)
+  // 開く直前に最新を読み直す。別のタブ・ホーム画面のアプリで保存した分を、古い控えで上書きしないように(12/9 夜勤報告の採用)
+  if (!restoring) {
+    try {
+      const latest = await dbGet('vault');
+      if (latest) vault = latest;
+    } catch (e) { /* 読めなければ手元の控えで続ける */ }
+  }
   const target = restoring || vault; // 復元中なら、復元ファイルの方で試す
   let k;
   try {
@@ -398,9 +405,15 @@ function renderList() {
   }
 
   $('count').textContent = entries.length;
-  $('persist-text').textContent = persisted
-    ? '保存の保護:オン'
-    : '保存の保護:オフ(バックアップをおすすめ)';
+  // いつも出すのは「最後のバックアップ」だけ。保存の保護はオフのときだけ出す(12/5 夜勤報告の採用・外すもの)
+  const last = localStorage.getItem('vault-last-export');
+  let backupText = '最後のバックアップ:まだ';
+  if (last) {
+    const [y, m, d] = last.split('-').map(Number);
+    const days = Math.floor((Date.now() - new Date(y, m - 1, d).getTime()) / 86400000);
+    backupText = `最後のバックアップ:${m}/${d}(${days}日前)` + (days >= 14 ? ' そろそろ書き出しを' : '');
+  }
+  $('persist-text').textContent = persisted ? backupText : '保存の保護:オフ(バックアップをおすすめ)・' + backupText;
   const empty = $('empty');
   empty.hidden = list.length > 0;
   empty.textContent = entries.length === 0
@@ -496,7 +509,7 @@ function clearForm() {
 async function saveEntry() {
   const data = {
     site: $('f-site').value.trim(),
-    uid: $('f-id').value,
+    uid: $('f-id').value.trim(), // 貼り付けで付いた前後の空白を消す(パスワードは空白も本物かもしれないので消さない)(12/5 夜勤報告の採用)
     pw: $('f-pw').value,
     memo: $('f-memo').value,
   };
@@ -618,12 +631,14 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (key && !$('screen-edit').hidden) {
       hideAllInputs(); // アプリ切替の小さな画面にパスワードが映らないよう●に戻す
+      document.body.classList.add('away'); // サイト名・ID・メモも映らないよう、画面ごと隠す(12/5 夜勤報告の採用)
       hiddenAt = Date.now();
       graceTimer = setTimeout(lockAfterGrace, EDIT_GRACE_MS);
     } else {
       lock();
     }
   } else {
+    document.body.classList.remove('away');
     clearTimeout(graceTimer);
     if (hiddenAt && Date.now() - hiddenAt >= EDIT_GRACE_MS) lockAfterGrace();
     hiddenAt = 0;
@@ -646,6 +661,7 @@ $('export-btn').addEventListener('click', () => {
   a.download = `password-vault-${today}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  localStorage.setItem('vault-last-export', today); // 書き出した日だけ覚える(秘密ではない)(12/5 夜勤報告の採用)
   toast('書き出しました(中身は暗号化されています)');
 });
 
@@ -680,7 +696,7 @@ $('restore-file').addEventListener('change', async (ev) => {
     && typeof data.salt === 'string' && typeof data.iv === 'string'
     && typeof data.data === 'string' && Number.isInteger(data.iterations)
     && data.iterations >= 100000
-    && data.iterations <= ITERATIONS * 10; // 大きすぎる数は、計算が終わらず固まるので断る
+    && data.iterations <= ITERATIONS * 2; // 大きすぎる数は、計算が終わらず固まるので断る(12/9 ×10→×2。自分の書き出しは ITERATIONS ちょうど)
   if (!ok || !looksIntact(data)) { alert('パスワード金庫のバックアップファイルではないか、こわれています'); return; }
 
   if (vault && !confirm('バックアップのマスターパスワードで開けたら、今のデータと入れ替えます。いまの金庫は先に書き出しておくと安心です。よろしいですか?')) return;
