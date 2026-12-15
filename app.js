@@ -132,6 +132,17 @@ async function decryptEntries(k, v) {
 
 // 一覧を暗号化して保存する
 async function save() {
+  // 保存の直前に、ほかの画面(タブ・ホーム画面のアプリ)が先に保存していないか見る(12/10 夜勤報告の採用)
+  // 保存のたびに iv が変わるので、手元と違えば「ほかで更新された」と分かる。古い一覧で上書きしないよう止める
+  if (vault && vault.iv) {
+    let latest = null;
+    try { latest = await dbGet('vault'); } catch (e) { /* 読めなければそのまま保存 */ }
+    if (latest && latest.iv !== vault.iv) {
+      alert('ほかの画面で金庫が更新されていました。\nこの変更は保存せずにロックします。開き直してから、もう一度やってください。');
+      lock();
+      throw new Error('stale');
+    }
+  }
   const enc = await encryptEntries(key, entries);
   const next = { ...vault, ...enc };
   await dbPut('vault', next);
@@ -219,6 +230,20 @@ $('setup-btn').addEventListener('click', async () => {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   try {
     key = await deriveKey(pw1, salt, ITERATIONS);
+    // 鍵の計算中に別の画面が先に金庫を作っていたら、上書きせずロック画面へ(12/15 夜勤報告の採用)
+    const existing = await dbGet('vault');
+    if (existing) {
+      key = null;
+      vault = existing;
+      $('setup-pw1').value = '';
+      $('setup-pw2').value = '';
+      $('setup-btn').disabled = false;
+      msg.textContent = '';
+      hideAllInputs();
+      $('lock-msg').textContent = 'もう金庫があります。マスターパスワードで開いてください';
+      show('screen-lock');
+      return;
+    }
     vault = { version: 1, salt: toBase64(salt), iterations: ITERATIONS };
     entries = [];
     await save();
@@ -235,6 +260,8 @@ $('setup-btn').addEventListener('click', async () => {
   $('setup-btn').disabled = false;
   msg.textContent = '';
   hideAllInputs();
+  // 鍵の計算中にアプリを裏へ回していたら、開かずにロック画面へ(ロック解除と同じ守り・12/10 夜勤報告の採用)
+  if (document.hidden) { key = null; entries = []; show('screen-lock'); return; }
   openList();
 });
 
@@ -366,10 +393,17 @@ function openList() {
   resetIdleTimer();
 }
 
+// 検索で比べるときだけ文字をそろえる(全角→半角・大文字→小文字・ひらがな→カタカナ)(12/15 夜勤報告の採用)
+// 登録した文字そのものは変えない
+function norm(s) {
+  return s.normalize('NFKC').toLowerCase()
+    .replace(/[ぁ-ゖ]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60));
+}
+
 function renderList() {
-  const word = $('search').value.trim().toLowerCase();
+  const word = norm($('search').value.trim());
   const list = entries
-    .filter((e) => e.site.toLowerCase().includes(word))
+    .filter((e) => norm(e.site).includes(word))
     .sort((a, b) => a.site.localeCompare(b.site, 'ja'));
 
   // 登録した文字は textContent で入れる
@@ -451,12 +485,17 @@ $('d-eye').addEventListener('click', () => {
   pwShown = !pwShown;
   renderDetail();
 });
+// 空のときはコピーしない(前にコピーしていた文を消さないため)(12/15 夜勤報告の採用)
 $('d-copy-pw').addEventListener('click', () => {
-  copyPassword(entries.find((x) => x.id === currentId).pw);
+  const pw = entries.find((x) => x.id === currentId).pw;
+  if (!pw) { toast('パスワードが空です'); return; }
+  copyPassword(pw);
 });
 $('d-copy-id').addEventListener('click', async () => {
+  const uid = entries.find((x) => x.id === currentId).uid;
+  if (!uid) { toast('IDが空です'); return; }
   try {
-    await navigator.clipboard.writeText(entries.find((x) => x.id === currentId).uid);
+    await navigator.clipboard.writeText(uid);
     toast('IDをコピーしました');
   } catch (e) {
     toast('コピーできませんでした');
@@ -650,8 +689,11 @@ window.addEventListener('focus', clearIfExpired);
 // ===================================================
 // バックアップ(暗号化したまま書き出す / 読み込む)
 // ===================================================
-$('export-btn').addEventListener('click', () => {
-  const text = JSON.stringify({ app: 'password-vault', ...vault }, null, 2);
+$('export-btn').addEventListener('click', async () => {
+  // 書き出す直前に最新を読み直す。別の画面で保存した分も入るように(12/15 夜勤報告の採用)
+  let latest = null;
+  try { latest = await dbGet('vault'); } catch (e) { /* 読めなければ手元の控えで書き出す */ }
+  const text = JSON.stringify({ app: 'password-vault', ...(latest || vault) }, null, 2);
   const blob = new Blob([text], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -662,7 +704,7 @@ $('export-btn').addEventListener('click', () => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   localStorage.setItem('vault-last-export', today); // 書き出した日だけ覚える(秘密ではない)(12/5 夜勤報告の採用)
-  toast('書き出しました(中身は暗号化されています)');
+  toast('書き出しました。ファイルが保存されたか確認してください');
 });
 
 document.querySelectorAll('.restore-btn').forEach((btn) => {

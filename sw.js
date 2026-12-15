@@ -1,6 +1,6 @@
 // Service Worker:アプリのファイルをスマホに保存し、電波がなくても開けるようにする係
 // ファイルを更新して公開するときは、CACHE の番号を1つ上げる(v1 → v2)
-const CACHE = 'vault-v11';
+const CACHE = 'vault-v13';
 const FILES = [
   './',
   './index.html',
@@ -29,5 +29,6 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   if (new URL(e.request.url).origin !== location.origin) return;
-  e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request)));
+  // ignoreSearch:「?x=1」のような余計な文字つきの住所でも、保存済みのファイルを使う(12/15 夜勤報告の採用)
+  e.respondWith(caches.match(e.request, { ignoreSearch: true }).then((hit) => hit || fetch(e.request)));
 });
