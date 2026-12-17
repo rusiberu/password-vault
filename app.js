@@ -252,6 +252,9 @@ $('setup-btn').addEventListener('click', async () => {
     vault = null;
     msg.textContent = '保存できませんでした';
     $('setup-btn').disabled = false;
+    // 途中で裏に回してロック画面になっていても、設定画面に戻す(12/16 夜勤報告の採用)
+    // ただし計算中に復元ファイルを選んでいたら、復元のロック画面のままにする
+    if (!pendingRestore) show('screen-setup');
     return;
   }
 
@@ -377,7 +380,9 @@ function lock() {
   hideAllInputs();
   hideToast();
   clearTimeout(idleTimer);
-  show('screen-lock');
+  clearTimeout(pwTimer);
+  // 金庫がまだ無い(初回設定の途中)ならロック画面は行き止まりなので、設定画面へ(12/16 夜勤報告の採用)
+  show(vault ? 'screen-lock' : 'screen-setup');
 }
 $('lock-btn').addEventListener('click', lock);
 
@@ -386,6 +391,7 @@ $('lock-btn').addEventListener('click', lock);
 // ===================================================
 function openList() {
   if (!key) { show(vault ? 'screen-lock' : 'screen-setup'); return; } // 保存中にロックされたとき
+  clearTimeout(pwTimer);
   currentId = null;
   pwShown = false;
   show('screen-list');
@@ -445,7 +451,10 @@ function renderList() {
   if (last) {
     const [y, m, d] = last.split('-').map(Number);
     const days = Math.floor((Date.now() - new Date(y, m - 1, d).getTime()) / 86400000);
-    backupText = `最後のバックアップ:${m}/${d}(${days}日前)` + (days >= 14 ? ' そろそろ書き出しを' : '');
+    // 日付がこわれている・未来の日付なら「まだ」のまま(「NaN日前」と出さない)(12/16 夜勤報告の採用)
+    if (Number.isFinite(days) && days >= 0) {
+      backupText = `最後のバックアップ:${m}/${d}(${days}日前)` + (days >= 14 ? ' そろそろ書き出しを' : '');
+    }
   }
   $('persist-text').textContent = persisted ? backupText : '保存の保護:オフ(バックアップをおすすめ)・' + backupText;
   const empty = $('empty');
@@ -462,7 +471,12 @@ $('add-btn-top').addEventListener('click', () => openEdit(null));
 // ===================================================
 // ④ 詳細(見る・コピー・削除)
 // ===================================================
+// 目のボタンで出したパスワードは15秒で自動で隠す(出しっぱなしを防ぐ)(12/16 夜勤報告の採用)
+const PW_SHOW_MS = 15 * 1000;
+let pwTimer = null;
+
 function openDetail(id) {
+  clearTimeout(pwTimer);
   currentId = id;
   pwShown = false;
   renderDetail();
@@ -483,6 +497,13 @@ function renderDetail() {
 
 $('d-eye').addEventListener('click', () => {
   pwShown = !pwShown;
+  clearTimeout(pwTimer);
+  if (pwShown) {
+    pwTimer = setTimeout(() => {
+      pwShown = false;
+      if (key && currentId && !$('screen-detail').hidden) renderDetail();
+    }, PW_SHOW_MS);
+  }
   renderDetail();
 });
 // 空のときはコピーしない(前にコピーしていた文を消さないため)(12/15 夜勤報告の採用)
