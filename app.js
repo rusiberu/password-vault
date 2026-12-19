@@ -340,6 +340,24 @@ async function unlock() {
       restored = true;
       toast('復元しました');
     }
+    // 鍵の強さ(繰り返し回数)が今より弱い金庫は、開けたついでに今の強さで作り直す(12/19 夜勤報告の採用)
+    // 失敗しても古い鍵のまま開く(弱いだけで、開けなくなるわけではない)。ほかの画面が保存していたら作り直さない
+    let strengthened = false;
+    if (!(target.iterations >= ITERATIONS)) {
+      msg.textContent = '鍵を強くしています…';
+      try {
+        const newSalt = crypto.getRandomValues(new Uint8Array(16));
+        const newKey = await deriveKey(pw, newSalt, ITERATIONS);
+        const latest = await dbGet('vault');
+        if (latest && latest.iv === vault.iv) {
+          const next = { ...vault, salt: toBase64(newSalt), iterations: ITERATIONS, ...(await encryptEntries(newKey, entries)) };
+          await dbPut('vault', next);
+          vault = next; // 保存に成功してから鍵と一緒に差し替える
+          k = newKey;
+          strengthened = true;
+        }
+      } catch (e) { /* 古い鍵のまま開く */ }
+    }
     // 計算中にアプリを裏へ回していたら、開けずにロックのまま(戻ったらもう一度入れてもらう)
     if (document.hidden) {
       entries = [];
@@ -352,6 +370,7 @@ async function unlock() {
     msg.textContent = '';
     hideAllInputs();
     openList();
+    if (strengthened) toast('鍵を強くしました。書き出しで新しい控えを取ってね');
   } catch (e) {
     key = null;
     entries = []; // ロック画面に中身を残さない
@@ -376,6 +395,7 @@ function lock() {
   pwShown = false;
   $('list').replaceChildren();
   ['f-site', 'f-id', 'f-pw', 'f-memo', 'search'].forEach((id) => { $(id).value = ''; });
+  editOriginal = null; // 編集を開いた時の控え(パスワード入り)も消す
   ['d-site', 'd-uid', 'd-pw', 'd-memo', 'd-av'].forEach((id) => { $(id).textContent = ''; });
   hideAllInputs();
   hideToast();
@@ -517,6 +537,9 @@ $('d-copy-id').addEventListener('click', async () => {
   if (!uid) { toast('IDが空です'); return; }
   try {
     await navigator.clipboard.writeText(uid);
+    // パスワードはもう上書きされて消えたので、予約していた消去はやめる(IDが途中で消えないように・12/19 夜勤報告の採用)
+    clipPending = false;
+    clearTimeout(clipTimer);
     toast('IDをコピーしました');
   } catch (e) {
     toast('コピーできませんでした');
@@ -558,11 +581,17 @@ function openEdit(id) {
   $('f-memo').value = e.memo;
   hideAllInputs();
   $('edit-msg').textContent = '';
+  editOriginal = formValues(); // キャンセルのとき、書きかけがあるか比べる用
   show('screen-edit');
 }
 
+// 編集を開いた時の4項目(パスワードも入るので、閉じるときは必ず消す)
+let editOriginal = null;
+const formValues = () => ['f-site', 'f-id', 'f-pw', 'f-memo'].map((id) => $(id).value).join('\u0000');
+
 function clearForm() {
   ['f-site', 'f-id', 'f-pw', 'f-memo'].forEach((id) => { $(id).value = ''; });
+  editOriginal = null;
   hideAllInputs();
 }
 
@@ -610,6 +639,8 @@ $('save-btn-top').addEventListener('click', saveEntry);
 
 // キャンセル:編集なら詳細へ、新規なら一覧へ戻る
 $('cancel-btn').addEventListener('click', () => {
+  // 書きかけがあるときだけ聞く(12/19 夜勤報告の採用)
+  if (editOriginal !== null && formValues() !== editOriginal && !confirm('書きかけを捨てますか?')) return;
   const id = editingId;
   clearForm();
   editingId = null;
@@ -722,8 +753,11 @@ $('export-btn').addEventListener('click', async () => {
   const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   a.href = url;
   a.download = `password-vault-${today}.json`;
+  // 画面に付けてから押す(付けないとダウンロードが始まらないブラウザがある)。取り消しは遅い端末も考えて30秒後(12/19)
+  document.body.append(a);
   a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
   localStorage.setItem('vault-last-export', today); // 書き出した日だけ覚える(秘密ではない)(12/5 夜勤報告の採用)
   toast('書き出しました。ファイルが保存されたか確認してください');
 });
@@ -825,5 +859,7 @@ async function requestPersist() {
     $('unlock-btn').disabled = true;
     return;
   }
+  // 金庫が無いのに書き出した記録がある＝消えた金庫かもしれない。新品と思って作り直す前に復元をすすめる(12/19 夜勤報告の採用)
+  if (!vault && localStorage.getItem('vault-last-export')) $('setup-warn').hidden = false;
   show(vault ? 'screen-lock' : 'screen-setup');
 })();
