@@ -355,6 +355,8 @@ async function unlock() {
           vault = next; // 保存に成功してから鍵と一緒に差し替える
           k = newKey;
           strengthened = true;
+          // 前の控えは弱い鍵のままなので、一覧の「バックアップ済み」を「まだ」に戻して書き出しを促す(12/21 夜勤報告の採用)
+          localStorage.removeItem('vault-last-export');
         }
       } catch (e) { /* 古い鍵のまま開く */ }
     }
